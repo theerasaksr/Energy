@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard เปรียบเทียบการใช้พลังงาน (Live Data)</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: 'Sarabun', sans-serif; background-color: #f8fafc; }
+        .btn-toggle { transition: all 0.3s ease; border: 1px solid #e5e7eb; }
+        .btn-toggle.active { background-color: #2563eb; color: white; border-color: #2563eb; box-shadow: inset 0 2px 4px 0 rgba(0,0,0,0.1); }
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid #2563eb; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="antialiased">
+
+    <div class="container mx-auto p-4 md:p-8 max-w-6xl">
+        <header class="text-center mb-10">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-800">วิเคราะห์แนวโน้มการใช้พลังงานรายเดือน</h1>
+            <p id="data-status" class="text-lg text-gray-600 mt-2">ข้อมูลล่าสุดจากไฟล์ข้อมูลกลาง</p>
+        </header>
+
+        <div class="bg-white p-6 rounded-xl shadow-lg">
+            <!-- Loading and Error States -->
+            <div id="loading-state" class="flex flex-col items-center justify-center min-h-[400px]">
+                <div class="loader"></div>
+                <p class="mt-4 text-gray-600">กำลังดึงข้อมูลล่าสุด...</p>
+            </div>
+            <div id="error-state" class="hidden text-center min-h-[400px] flex-col justify-center items-center">
+                <p class="text-xl font-bold text-red-600">เกิดข้อผิดพลาด!</p>
+                <p class="text-gray-700 mt-2">ไม่สามารถโหลดข้อมูลได้ กรุณาตรวจสอบลิงก์และสิทธิ์การเข้าถึงของไฟล์ Google Sheets</p>
+            </div>
+
+            <!-- Dashboard Content (hidden by default) -->
+            <div id="dashboard-content" class="hidden">
+                <div class="mb-6">
+                  <label for="building-selector" class="block text-sm font-medium text-gray-700 mb-1">เลือกอาคาร:</label>
+                  <select id="building-selector" class="block w-full md:w-72 p-2 border border-gray-300 rounded-md shadow-sm"></select>
+                </div>
+                <hr class="my-6">
+                <div id="chart-selector" class="flex flex-wrap justify-center gap-2 md:gap-4 mb-6"></div>
+                <div class="relative h-80 md:h-96 mb-6">
+                    <canvas id="comparisonChart"></canvas>
+                </div>
+                <div id="analysis-box" class="p-4 bg-slate-50 rounded-lg border border-slate-200 min-h-[120px] transition-all duration-300">
+                    <h3 id="analysis-title" class="font-bold text-lg mb-2 text-blue-700"></h3>
+                    <div id="analysis-content"></div>
+                </div>
+                <p class="text-center text-xs text-gray-400 mt-2">* เลื่อนเมาส์ไปบนกราฟเพื่อดูบทวิเคราะห์ย่อยรายเดือน</p>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // Configuration
+    const buildingDataSources = {
+        "S-Oasis": "https://docs.google.com/spreadsheets/d/e/2PACX-1vRIcPuRFcVa1AfKFTcfY5TA_CzSg-fw0wUvmt_AwJhVdRx23cB3TNcefnuQ5Ee1P-tE1Ie2X7GO-ael/pub?gid=0&single=true&output=csv",
+        "Singha Complex": "https://docs.google.com/spreadsheets/d/e/2PACX-1vRIcPuRFcVa1AfKFTcfY5TA_CzSg-fw0wUvmt_AwJhVdRx23cB3TNcefnuQ5Ee1P-tE1Ie2X7GO-ael/pub?gid=1532779343&single=true&output=csv",
+        "Suntowers": "https://docs.google.com/spreadsheets/d/e/2PACX-1vRIcPuRFcVa1AfKFTcfY5TA_CzSg-fw0wUvmt_AwJhVdRx23cB3TNcefnuQ5Ee1P-tE1Ie2X7GO-ael/pub?gid=1289356319&single=true&output=csv",
+        "S metro": "https://docs.google.com/spreadsheets/d/e/2PACX-1vRIcPuRFcVa1AfKFTcfY5TA_CzSg-fw0wUvmt_AwJhVdRx23cB3TNcefnuQ5Ee1P-tE1Ie2X7GO-ael/pub?gid=1903366108&single=true&output=csv"
+    };
+    const categoryTranslations = { "Total": "พลังงานรวม", "Tenant": "ค่าไฟผู้เช่า", "Common Area": "ค่าไฟส่วนกลาง", "AC": "ระบบปรับอากาศ", "EE-Lighting": "ระบบไฟฟ้าแสงสว่าง", "Ventilation": "ระบบระบายอากาศ", "Sanitary": "ระบบสุขภิบาล", "Lift": "ระบบลิฟต์", "Tenant(office)": "ผู้เช่า(office)", "Tenant(Retail)": "ผู้เช่า(retail)" };
+    const monthLabels = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+
+    // Global variables
+    const UIElements = { loading: document.getElementById('loading-state'), error: document.getElementById('error-state'), content: document.getElementById('dashboard-content'), buildingSelector: document.getElementById('building-selector'), chartSelector: document.getElementById('chart-selector'), ctx: document.getElementById('comparisonChart').getContext('2d'), analysisTitle: document.getElementById('analysis-title'), analysisContent: document.getElementById('analysis-content'), dataStatus: document.getElementById('data-status') };
+    let chart, allData = {}, currentBuildingData = {}, currentChartKey = '', defaultAnalysisHTML = '';
+
+    // --- Main Logic ---
+    window.addEventListener('DOMContentLoaded', async () => {
+        const buildings = Object.keys(buildingDataSources);
+        buildings.forEach(name => UIElements.buildingSelector.add(new Option(name, name)));
+
+        UIElements.buildingSelector.addEventListener('change', (e) => loadDataForBuilding(e.target.value));
+
+        if (buildings.length > 0) await loadDataForBuilding(buildings[0]);
+    });
+
+    async function loadDataForBuilding(buildingName) {
+        UIElements.loading.classList.remove('hidden');
+        UIElements.content.classList.add('hidden');
+        UIElements.error.classList.add('hidden');
+
+        try {
+            if (!allData[buildingName]) { // Fetch only if not already in cache
+                const url = buildingDataSources[buildingName];
+                const csvText = await fetchWithTimeout(`${url}&_=${new Date().getTime()}`);
+                allData[buildingName] = parseCsvData(csvText);
+            }
+            
+            currentBuildingData = allData[buildingName];
+            if (Object.keys(currentBuildingData).length === 0) throw new Error("Parsed data is empty.");
+
+            UIElements.dataStatus.innerHTML = `ข้อมูลล่าสุดจาก: <span class="font-bold text-green-600">${buildingName} (Live)</span>`;
+            setupDashboardForBuilding();
+            UIElements.content.classList.remove('hidden');
+
+        } catch (error) {
+            console.error(`Failed to load data for ${buildingName}:`, error);
+            UIElements.error.classList.remove('hidden');
+            UIElements.error.style.display = 'flex';
+        } finally {
+            UIElements.loading.classList.add('hidden');
+        }
+    }
+
+    async function fetchWithTimeout(resource, options = {}) {
+        const { timeout = 10000 } = options; // 10 seconds timeout
+        const controller = new AbortController();
+        const id = setTimeout(() => controller.abort(), timeout);
+        const response = await fetch(resource, { ...options, signal: controller.signal });
+        clearTimeout(id);
+        if (!response.ok) throw new Error(`Network response was not ok: ${response.statusText}`);
+        return response.text();
+    }
+
+    function parseCsvData(csvText) {
+        const lines = csvText.trim().split(/\r?\n/);
+        if (lines.length < 2) return {};
+        const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, ''));
+        const categoryHeaders = headers.slice(2);
+        const data = {};
+        categoryHeaders.forEach(cat => data[cat] = {});
+        for (let i = 1; i < lines.length; i++) {
+            const values = lines[i].split(',');
+            if (values.length < headers.length) continue;
+            const year = values[0].trim().replace(/"/g, '');
+            const monthIndex = parseInt(values[1].trim().replace(/"/g, ''), 10) - 1;
+            if (isNaN(monthIndex) || monthIndex < 0 || monthIndex > 11) continue;
+            categoryHeaders.forEach((cat, catIndex) => {
+                if (!data[cat][year]) data[cat][year] = Array(12).fill(null);
+                const value = parseFloat(values[catIndex + 2].trim().replace(/"/g, ''));
+                if (!isNaN(value)) data[cat][year][monthIndex] = value;
+            });
+        }
+        return data;
+    }
+    
+    function setupDashboardForBuilding() {
+        UIElements.chartSelector.innerHTML = '';
+        const categories = Object.keys(currentBuildingData);
+        if (categories.length === 0) return;
+        categories.forEach(cat => {
+            const displayName = categoryTranslations[cat] || cat;
+            const button = document.createElement('button');
+            button.className = 'btn-toggle px-4 py-2 rounded-full font-semibold text-sm md:text-base';
+            button.dataset.chart = cat;
+            button.textContent = displayName;
+            button.addEventListener('click', () => {
+                UIElements.chartSelector.querySelectorAll('.btn-toggle').forEach(btn => btn.classList.remove('active'));
+                button.classList.add('active');
+                updateDashboard(button.dataset.chart);
+            });
+            UIElements.chartSelector.appendChild(button);
+        });
+        const firstButton = UIElements.chartSelector.firstChild;
+        if (firstButton) {
+            firstButton.classList.add('active');
+            updateDashboard(firstButton.dataset.chart);
+        }
+    }
+
+    function updateDashboard(chartKey) {
+        currentChartKey = chartKey;
+        const chartData = currentBuildingData[chartKey];
+        const displayName = categoryTranslations[chartKey] || chartKey;
+        const years = Object.keys(chartData).sort((a, b) => b - a);
+
+        if (years.length < 2) {
+             UIElements.analysisTitle.textContent = `บทวิเคราะห์: ${displayName}`;
+             UIElements.analysisContent.innerHTML = "ข้อมูลไม่เพียงพอสำหรับการเปรียบเทียบ (ต้องการข้อมูลอย่างน้อย 2 ปี)";
+             if (chart) chart.destroy();
+             return;
+        }
+        const currentYear = years[0], lastYear = years[1];
+        const lastYearData = chartData[lastYear] || Array(12).fill(null);
+        const currentYearData = chartData[currentYear] || Array(12).fill(null);
+        const validMonths = currentYearData.filter(d => d !== null).length;
+        const totalLastYear = lastYearData.slice(0, validMonths).reduce((a, b) => a + (b || 0), 0);
+        const totalCurrentYear = currentYearData.slice(0, validMonths).reduce((a, b) => a + (b || 0), 0);
+        const percentageChange = totalLastYear === 0 ? 0 : ((totalCurrentYear - totalLastYear) / totalLastYear) * 100;
+        
+        UIElements.analysisTitle.textContent = `บทวิเคราะห์: ${displayName}`;
+        defaultAnalysisHTML = `ภาพรวม ${validMonths} เดือนแรกของปี ${currentYear}, การใช้พลังงาน ${formatChange(percentageChange)} เทียบกับช่วงเดียวกันของปีก่อนหน้า (${lastYear})`;
+        UIElements.analysisContent.innerHTML = defaultAnalysisHTML;
+
+        if (chart) chart.destroy();
+        chart = new Chart(UIElements.ctx, {
+            type: 'line',
+            data: {
+                labels: monthLabels,
+                datasets: [
+                    { label: `ปี ${lastYear}`, data: lastYearData, borderColor: 'rgba(156, 163, 175, 1)', tension: 0.3 },
+                    { label: `ปี ${currentYear}`, data: currentYearData, borderColor: 'rgba(37, 99, 235, 1)', tension: 0.3, spanGaps: false }
+                ]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                scales: { y: { beginAtZero: true, title: { display: true, text: 'การใช้พลังงาน (kWh)' } } },
+                plugins: { legend: { position: 'top' }, tooltip: { mode: 'index', intersect: false } },
+                onHover: (event, chartElement) => {
+                    if (chartElement.length > 0) {
+                        const monthIndex = chartElement[0].index;
+                        const yoyChange = ((currentYearData[monthIndex] - lastYearData[monthIndex]) / lastYearData[monthIndex]) * 100;
+                        let momChange = NaN;
+                        if (monthIndex > 0 && currentYearData[monthIndex - 1] !== null) {
+                            momChange = ((currentYearData[monthIndex] - currentYearData[monthIndex - 1]) / currentYearData[monthIndex - 1]) * 100;
+                        }
+                        UIElements.analysisTitle.textContent = `บทวิเคราะห์: ${displayName} (เดือน${monthLabels[monthIndex]})`;
+                        UIElements.analysisContent.innerHTML = `<ul class="list-disc list-inside space-y-1"><li>เทียบกับเดือนเดียวกันปีที่แล้ว: ${formatChange(yoyChange)}</li><li>เทียบกับเดือนก่อนหน้า: ${formatChange(momChange)}</li></ul>`;
+                    } else {
+                        UIElements.analysisTitle.textContent = `บทวิเคราะห์: ${displayName}`;
+                        UIElements.analysisContent.innerHTML = defaultAnalysisHTML;
+                    }
+                }
+            }
+        });
+    }
+
+    function formatChange(change) {
+        if (isNaN(change) || !isFinite(change)) return '<span>ไม่มีข้อมูล</span>';
+        const color = change < 0 ? 'text-green-600' : 'text-red-600';
+        const text = change < 0 ? 'ลดลง' : 'เพิ่มขึ้น';
+        return `<span class="font-bold ${color}">${text} ${Math.abs(change).toFixed(2)}%</span>`;
+    }
+</script>
+
+</body>
+</html>
